@@ -211,7 +211,7 @@ if __name__ == "__main__":
     # 配置字典集中管理，告别臃肿传参
     CONFIG = {
         'device': 'cuda' if torch.cuda.is_available() else 'cpu',
-        'epochs': 15,  # Sinkhorn收敛极快，不需要50个epoch
+        'epochs': 15,
         'batch_size': 32,
         'data': {
             'history_len': 4,
@@ -226,19 +226,22 @@ if __name__ == "__main__":
             'max_tracks': 5,
             'd_model': 64,
             'num_layers': 2,
+            'bidirectional': True,  # ← 新增：双向交叉注意力
+            'use_gru': True,  # ← 新增：GRU 编码器
+            'learning_rate': 0.001,
         }
     }
 
     PATHS = {
-        'train': 'dense_crossing_datasets/dense_crossing_train.npz',
-        'val': 'dense_crossing_datasets/dense_crossing_val.npz',
-        'test': 'dense_crossing_datasets/dense_crossing_test.npz',
-        'model_dir': 'models/',
+        'train': 'nonlinear_datasets/nonlinear_train.npz',
+        'val': 'nonlinear_datasets/nonlinear_val.npz',
+        'test': 'nonlinear_datasets/nonlinear_test.npz',
+        'model_dir': 'models/nonlinear_v1',
         'result_dir': 'results/tracking'
     }
 
     # 是否需要训练？
-    TRAIN_MODE = True
+    TRAIN_MODE = False
     if TRAIN_MODE:
         train_model(PATHS['train'], PATHS['val'], PATHS['model_dir'], CONFIG)
 

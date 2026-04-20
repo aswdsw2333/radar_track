@@ -58,11 +58,23 @@ def calculate_tracking_metrics(true_trajectories, tracking_results, history_len,
         pred_states = result['states']
         pred_ids = result['ids']
 
-        # 收集当前时间步的真实目标
+        # 收集当前时间步的真实目标（★ 修复：跳过已出界的目标）
         true_targets = []
         for gt_idx, traj in enumerate(true_trajectories):
-            if actual_t < len(traj):
-                true_targets.append((gt_idx, traj[actual_t]))
+            if actual_t >= len(traj):
+                continue
+            # 出界检测：速度为0的帧表示目标已消失
+            state = traj[actual_t]
+            if actual_t >= 1 and abs(state[2]) < 1e-6 and abs(state[3]) < 1e-6:
+                # 确认是否真的出界（连续几帧速度都是0）
+                is_gone = True
+                for tt in range(max(0, actual_t-2), min(len(traj), actual_t+1)):
+                    if abs(traj[tt, 2]) > 1e-6 or abs(traj[tt, 3]) > 1e-6:
+                        is_gone = False
+                        break
+                if is_gone:
+                    continue  # 目标已出界，不计入评估
+            true_targets.append((gt_idx, state))
 
         metrics['total_gt'] += len(true_targets)
 
@@ -78,57 +90,59 @@ def calculate_tracking_metrics(true_trajectories, tracking_results, history_len,
                 print(f"  所有 {len(true_targets)} 个真实目标为假阴性 (FN)")
             continue
 
-        # 计算所有预测与真实目标之间的距离
+        # ★ 关键修复：构造两个距离矩阵
+        # 1. 原始距离矩阵（用于匹配后记录 MOTP）
+        # 2. 门控距离矩阵（距离超过阈值的设为极大值，匈牙利不会选它）
         distance_matrix = np.zeros((len(true_targets), len(pred_states)))
+        gated_matrix    = np.zeros((len(true_targets), len(pred_states)))
         for i, (gt_idx, gt_state) in enumerate(true_targets):
             for j, pred_state in enumerate(pred_states):
-                # 只比较位置
                 distance = np.sqrt(np.sum((gt_state[:2] - pred_state[:2]) ** 2))
                 distance_matrix[i, j] = distance
+                # 门内才考虑匹配，门外设为极大代价
+                gated_matrix[i, j] = distance if distance <= distance_threshold else 1e9
                 all_distances.append(distance)
 
         print(f"  距离矩阵 (真实目标 x 预测):")
         print(distance_matrix)
 
-        # 使用匈牙利算法进行分配
-        row_indices, col_indices = linear_assignment_problem(distance_matrix)
+        # 使用匈牙利算法在门控矩阵上分配
+        row_indices, col_indices = linear_assignment_problem(gated_matrix)
 
         # 统计匹配对、误检和漏检
         matched_pairs = []
+        matched_pred_indices = set()
+        matched_gt_indices_set = set()
 
         for gt_i, pred_i in zip(row_indices, col_indices):
             gt_idx, gt_state = true_targets[gt_i]
             pred_state = pred_states[pred_i]
             pred_id = pred_ids[pred_i]
-            distance = distance_matrix[gt_i, pred_i]
+            distance = distance_matrix[gt_i, pred_i]   # 用原始距离记录 MOTP
 
-            # 只有距离小于阈值的才算匹配成功
+            # ★ 只有距离真的小于阈值才算匹配成功
             if distance <= distance_threshold:
                 matched_pairs.append((gt_idx, pred_id, distance))
+                matched_pred_indices.add(pred_i)
+                matched_gt_indices_set.add(gt_i)
                 metrics['tp'] += 1
                 metrics['distances'].append(distance)
                 print(f"  匹配: 真实目标 {gt_idx} -> 轨迹 {pred_id}, 距离 {distance:.2f} (TP)")
-            else:
-                # 距离太远，视为误检和漏检
-                metrics['fp'] += 1
-                metrics['fn'] += 1
-                print(
-                    f"  距离过大: 真实目标 {gt_idx} - 轨迹 {pred_id}, 距离 {distance:.2f} > 阈值 {distance_threshold} (FP+FN)")
+            # else：匈牙利在门控矩阵下不会选这种配对，走到这里说明所有配对都被裁掉了
+            # 这种情况下 gt_i 和 pred_i 都算"未匹配"，在下面单独统计
 
         # 处理未匹配的预测和真实目标
         matched_gt_indices = set(gt_idx for gt_idx, _, _ in matched_pairs)
-        matched_pred_indices = set(pred_i for i, pred_i in enumerate(col_indices)
-                                   if distance_matrix[row_indices[i], pred_i] <= distance_threshold)
 
-        # 统计未匹配的误检
+        # ★ 未匹配预测 = 所有预测 - 成功匹配的预测 = FP
         for i in range(len(pred_states)):
             if i not in matched_pred_indices:
                 metrics['fp'] += 1
                 print(f"  未匹配轨迹: ID {pred_ids[i]} (FP)")
 
-        # 统计未匹配的漏检
+        # ★ 未匹配真实 = 所有真实 - 成功匹配的真实 = FN
         for i, (gt_idx, _) in enumerate(true_targets):
-            if gt_idx not in matched_gt_indices:
+            if i not in matched_gt_indices_set:
                 metrics['fn'] += 1
                 print(f"  未匹配真实目标: ID {gt_idx} (FN)")
 

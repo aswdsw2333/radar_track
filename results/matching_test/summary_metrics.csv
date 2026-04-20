@@ -1,0 +1,9 @@
+metric,value
+AP,0.9723
+Precision@0.3,0.8179
+Recall@0.3,0.9767
+F1,0.8903
+Frame_Assign_Acc,0.9263
+Mean_OSPA_50f,26.8287
+Mean_Loc_50f,24.9554
+Mean_Card_50f,1.8733
